@@ -5,6 +5,7 @@
  */
 AELocalToolkit = AELocalToolkit || {};
 AELocalToolkit.organizer = (function () {
+  var organizing = false;
 
   function createSummary() {
     return {
@@ -19,21 +20,64 @@ AELocalToolkit.organizer = (function () {
     };
   }
 
-  function incrementFolder(summary, folderPath) {
-    for (var i=0; i<summary.folders.length; i++) {
-      if (summary.folders[i].path === folderPath) { summary.folders[i].count++; return; }
+  function incrementFolder(run, folderPath) {
+    var key = "$" + folderPath;
+    var entry = run.folderCounts[key];
+    if (!entry) {
+      entry = run.folderCounts[key] = {path: folderPath, count: 0};
+      run.summary.folders.push(entry);
     }
-    summary.folders.push({path:folderPath,count:1});
+    entry.count++;
   }
 
-  function findChildFolder(parentFolder, folderName) {
-    for (var i = 1; i <= parentFolder.numItems; i++) {
-      var item = parentFolder.item(i);
-      if (item instanceof FolderItem && item.name === folderName) {
-        return item;
-      }
+  function folderRecord(run, item) {
+    var key = "$" + item.id;
+    if (!run.folders[key]) {
+      run.folders[key] = {item: item, name: item.name, children: [], names: {}, duplicateNames: {}};
     }
-    return null;
+    return run.folders[key];
+  }
+
+  function indexChildFolder(parent, child) {
+    var key = "$" + child.name;
+    if (!parent.names[key]) parent.names[key] = child;
+    else if (!parent.orderRead) parent.duplicateNames[key] = true;
+    child.parent = parent;
+    child.order = parent.children.length;
+    parent.children.push(child);
+  }
+
+  // The project collection and a folder collection need not order siblings the same way.
+  // Read the native order only when the old first-match rule needs a tie-break.
+  function readChildOrder(run, parent) {
+    if (parent.orderRead) return;
+    var children = [], names = {}, count = parent.item.numItems;
+    for (var i = 1; i <= count; i++) {
+      var item = parent.item.item(i);
+      if (!(item instanceof FolderItem)) continue;
+      var folder = run.folders["$" + item.id];
+      var key = "$" + folder.name;
+      folder.order = children.length;
+      children.push(folder);
+      if (!names[key]) names[key] = folder;
+    }
+    parent.children = children;
+    parent.names = names;
+    parent.orderRead = true;
+  }
+
+  function findChildFolder(run, parent, name) {
+    var key = "$" + name;
+    if (!parent.orderRead && parent.duplicateNames[key]) readChildOrder(run, parent);
+    return parent.names[key];
+  }
+
+  function addFolder(run, parent, name) {
+    // Using the destination collection avoids creating the folder at root and moving it.
+    var collection = parent.collection || (parent.collection = parent.item.items);
+    var child = folderRecord(run, collection.addFolder(name));
+    indexChildFolder(parent, child);
+    return child;
   }
 
   function normalizePath(path) {
@@ -46,99 +90,190 @@ AELocalToolkit.organizer = (function () {
     return clean.join("/");
   }
 
-  function getOrCreateFolderPath(project, rootFolder, folderPath) {
-    var normalized = normalizePath(folderPath);
-    var parts = normalized.split("/");
-    var parent = rootFolder;
+  function getOrCreateFolderPath(run, folderPath) {
+    var parts = folderPath.split("/");
+    var parent = run.root;
     for (var i = 0; i < parts.length; i++) {
-      var existing = findChildFolder(parent, parts[i]);
-      if (!existing) {
-        existing = project.items.addFolder(parts[i]);
-        existing.parentFolder = parent;
-      }
-      parent = existing;
+      parent = findChildFolder(run, parent, parts[i]) || addFolder(run, parent, parts[i]);
     }
+    parent.reserved = true;
     return parent;
   }
 
-  function getFileExtension(item) {
+  function getFootageFile(item) {
     try {
-      if (!item.file || !item.file.name) return "";
-      var parts = item.file.name.split(".");
-      if (parts.length < 2) return "";
-      var ext = parts[parts.length - 1].toUpperCase();
-      return ext;
-    } catch (e) {
-      return "";
-    }
-  }
-
-  function getPhotoshopSource(item) {
-    var ext = getFileExtension(item);
-    if (ext !== "PSD" && ext !== "PSB") return null;
-    try {
-      // 用磁盘源路径识别同一文件，不能使用可重命名的图层素材名称。
-      var path = String(item.file.fsName || "").replace(/\\/g, "/");
-      if (!path) return null;
-      var name = path.slice(path.lastIndexOf("/") + 1);
-      var key = path;
-      if (/^[a-z]:\//i.test(path) || /^\/\//.test(path) || (typeof $ !== "undefined" && /windows/i.test($.os))) {
-        key = key.toLowerCase();
-      }
-      return { key: key, name: name };
+      return item.file;
     } catch (e) {
       return null;
     }
   }
 
-  function isRuleFolder(folder, folders) {
-    for (var key in folders) {
-      if (Object.prototype.hasOwnProperty.call(folders, key) && folders[key] === folder) return true;
+  function getFileExtension(file) {
+    try {
+      if (!file) return "";
+      var name = file.name || "";
+      var dot = name.lastIndexOf(".");
+      return dot < 0 ? "" : name.slice(dot + 1).toUpperCase();
+    } catch (e) {
+      return "";
     }
-    return false;
   }
 
-  function containsOnlyPhotoshopSource(folder, sourceKey) {
-    if (!folder.numItems) return false;
-    for (var i = 1; i <= folder.numItems; i++) {
-      var source = getPhotoshopSource(folder.item(i));
-      if (!source || source.key !== sourceKey) return false;
+  function getPhotoshopSource(run, file, ext) {
+    if (ext !== "PSD" && ext !== "PSB") return null;
+    try {
+      // 用磁盘源路径识别同一文件，不能使用可重命名的图层素材名称。
+      var rawPath = String(file.fsName || "");
+      if (!rawPath) return null;
+      // Consecutive layers often come from the same file. Reuse its normalized path.
+      var lastSource = run.lastPhotoshopSource;
+      if (lastSource && lastSource.rawPath === rawPath) return lastSource;
+      var path = rawPath.replace(/\\/g, "/");
+      var name = path.slice(path.lastIndexOf("/") + 1);
+      var key = path;
+      if (run.windows || /^[a-z]:\//i.test(path) || /^\/\//.test(path)) {
+        key = key.toLowerCase();
+      }
+      return run.lastPhotoshopSource = { rawPath: rawPath, key: "$" + key, name: name };
+    } catch (e) {
+      return null;
     }
-    return true;
   }
 
-  function getPhotoshopFolder(item, targetPath, folders, grouping) {
-    var source = getPhotoshopSource(item);
-    if (!source) return null;
-    var key = "$" + targetPath + "/" + source.key;
-    if (Object.prototype.hasOwnProperty.call(grouping.cache, key)) return grouping.cache[key];
-    var parent = folders["$" + targetPath];
-    var folder = null;
-    // 优先复用已经属于该源文件的目录；重复整理或删掉其他同名文件后仍保持目录稳定。
-    for (var i = 1; i <= parent.numItems; i++) {
-      var child = parent.item(i);
-      if (child instanceof FolderItem && !isRuleFolder(child, folders) && containsOnlyPhotoshopSource(child, source.key)) {
-        folder = child;
-        break;
-      }
+  function changePhotoshopCount(info, source, delta) {
+    info.size += delta;
+    if (!source) return;
+    var previous = info.counts[source.key] || 0;
+    var count = previous + delta;
+    if (count === 0) {
+      delete info.counts[source.key];
+      info.distinctSources--;
+    } else {
+      info.counts[source.key] = count;
+      if (previous === 0) info.distinctSources++;
     }
-    if (!folder) {
-      var name = source.name;
-      var suffix = 2;
-      folder = findChildFolder(parent, name);
-      // 不同路径的同名源文件、已有其他内容的目录及方案目录不能混入同一分组。
-      while (folder && (folder.numItems > 0 || isRuleFolder(folder, folders))) {
-        name = source.name + " (" + suffix++ + ")";
-        folder = findChildFolder(parent, name);
-      }
+    info.photoshopItems += delta;
+  }
+
+  function indexPhotoshopSource(folder) {
+    var info = folder.photoshop;
+    if (info.distinctSources !== 1 || info.size !== info.photoshopItems) {
+      info.sourceKey = null;
+      return;
+    }
+    if (info.sourceKey && info.counts[info.sourceKey]) return;
+    for (var key in info.counts) {
+      if (!Object.prototype.hasOwnProperty.call(info.counts, key)) continue;
+      info.sourceKey = key;
+      var candidates = info.sources[key] || (info.sources[key] = []);
+      candidates.push(folder);
+      break;
+    }
+  }
+
+  function indexPhotoshopFolder(run, folder, sources) {
+    if (!folder.original) {
+      // Newly created groups receive items from the fixed snapshot but never lose them.
+      folder.photoshop = {size: 0};
+      return;
+    }
+    var info = folder.photoshop = {size: 0, photoshopItems: 0, distinctSources: 0, counts: {}, sources: sources};
+    var count = folder.item.numItems;
+    if (count) run.indexedExistingPhotoshopFolders = true;
+    for (var i = 1; i <= count; i++) {
+      var file = getFootageFile(folder.item.item(i));
+      changePhotoshopCount(info, getPhotoshopSource(run, file, getFileExtension(file)), 1);
+    }
+    indexPhotoshopSource(folder);
+  }
+
+  function pushAvailableSlot(slots, suffix) {
+    var index = slots.length;
+    while (index > 0) {
+      var parent = Math.floor((index - 1) / 2);
+      if (slots[parent] <= suffix) break;
+      slots[index] = slots[parent];
+      index = parent;
+    }
+    slots[index] = suffix;
+  }
+
+  function discardAvailableSlot(slots) {
+    var last = slots.pop();
+    if (!slots.length) return;
+    var index = 0;
+    while (index * 2 + 1 < slots.length) {
+      var child = index * 2 + 1;
+      if (child + 1 < slots.length && slots[child + 1] < slots[child]) child++;
+      if (slots[child] >= last) break;
+      slots[index] = slots[child];
+      index = child;
+    }
+    slots[index] = last;
+  }
+
+  function reopenPhotoshopSlots(folder) {
+    var groups = folder.parent.groups;
+    var slots = groups.suffixes["$" + folder.name];
+    if (slots && slots.next > 1) pushAvailableSlot(slots.available, 1);
+    var match = /^([\s\S]*) \(([1-9]\d*)\)$/.exec(folder.name);
+    if (!match) return;
+    var suffix = Number(match[2]);
+    slots = groups.suffixes["$" + match[1]];
+    if (slots && suffix >= 2 && suffix < slots.next) pushAvailableSlot(slots.available, suffix);
+  }
+
+  function photoshopSlotName(name, suffix) {
+    return suffix === 1 ? name : name + " (" + suffix + ")";
+  }
+
+  function findPhotoshopSlot(run, parent, name) {
+    var slots = parent.groups.suffixes["$" + name];
+    if (!slots) slots = parent.groups.suffixes["$" + name] = {next: 1, available: []};
+    // Scan occupied suffixes once, while allowing previously occupied folders to empty during sorting.
+    while (slots.available.length) {
+      var reopenedName = photoshopSlotName(name, slots.available[0]);
+      var reopened = findChildFolder(run, parent, reopenedName);
+      if (reopened && reopened.photoshop && reopened.photoshop.size === 0) return reopened;
+      discardAvailableSlot(slots.available);
+    }
+    while (true) {
+      var slotName = photoshopSlotName(name, slots.next);
+      var folder = findChildFolder(run, parent, slotName);
       if (!folder) {
-        folder = grouping.project.items.addFolder(name);
-        folder.parentFolder = parent;
+        folder = addFolder(run, parent, slotName);
+        indexPhotoshopFolder(run, folder, parent.groups.sources);
+        return folder;
+      }
+      if (folder.photoshop && folder.photoshop.size === 0) return folder;
+      slots.next++;
+    }
+  }
+
+  function getPhotoshopFolder(run, parent, source) {
+    if (!parent.groups) {
+      parent.groups = { selected: {}, sources: {}, suffixes: {} };
+      for (var i = 0; i < parent.children.length; i++) {
+        var child = parent.children[i];
+        // A folder containing another folder cannot become a standalone PSD group before cleanup.
+        if (!child.reserved && !child.children.length) indexPhotoshopFolder(run, child, parent.groups.sources);
       }
     }
-    var result = {folder: folder, path: targetPath + "/" + folder.name};
-    grouping.cache[key] = result;
-    return result;
+    var groups = parent.groups;
+    if (groups.selected[source.key]) return groups.selected[source.key];
+
+    var folder = null;
+    var candidates = groups.sources[source.key] || [];
+    // Preserve the earliest matching folder, including mixed folders that became eligible after a move.
+    for (var j = 0; j < candidates.length; j++) {
+      var candidate = candidates[j];
+      if (candidate.photoshop.sourceKey !== source.key || candidate === folder) continue;
+      if (folder) readChildOrder(run, parent);
+      if (!folder || candidate.order < folder.order) folder = candidate;
+    }
+    if (!folder) folder = findPhotoshopSlot(run, parent, source.name);
+    groups.selected[source.key] = folder;
+    return folder;
   }
 
   // 预建「扩展名 → 目标文件夹路径」查表，分类时 O(1) 命中，避免逐规则遍历。
@@ -157,15 +292,42 @@ AELocalToolkit.organizer = (function () {
     return map;
   }
 
-  function moveToFolder(item, folder, folderPath, summary) {
-    if (item.parentFolder === folder) {
-      summary.skipped++;
-      incrementFolder(summary, folderPath);
-      return;
+  function moveToFolder(run, item, folder, folderPath, source) {
+    var previous = item.parentFolder;
+    if (previous === folder.item) {
+      run.summary.skipped++;
+    } else {
+      item.parentFolder = folder.item;
+      run.summary.moved++;
+      if (previous && previous !== run.root.item && run.indexedExistingPhotoshopFolders) {
+        // Root is never a PSD group. Imported assets often share the same previous folder.
+        if (previous !== run.lastMoveParent) {
+          run.lastMoveParentRecord = run.folders["$" + previous.id];
+          run.lastMoveParent = previous;
+        }
+        var previousFolder = run.lastMoveParentRecord;
+        if (previousFolder && previousFolder.photoshop) {
+          var previousSource = source;
+          if (typeof previousSource === "undefined") {
+            var file = getFootageFile(item);
+            previousSource = getPhotoshopSource(run, file, getFileExtension(file));
+          }
+          changePhotoshopCount(previousFolder.photoshop, previousSource, -1);
+          indexPhotoshopSource(previousFolder);
+          if (previousFolder.photoshop.size === 0) reopenPhotoshopSlots(previousFolder);
+        }
+      }
+      if (folder.photoshop) {
+        if (folder.original) {
+          changePhotoshopCount(folder.photoshop, source, 1);
+          indexPhotoshopSource(folder);
+        } else {
+          folder.photoshop.size = 1;
+        }
+      }
     }
-    item.parentFolder = folder;
-    summary.moved++;
-    incrementFolder(summary, folderPath);
+    folder.hasAssignedItem = true;
+    if (folderPath) incrementFolder(run, folderPath);
   }
 
   // ===== 忽略主合成（全局设置） =====
@@ -175,7 +337,7 @@ AELocalToolkit.organizer = (function () {
     var arr = (typeof raw === "string") ? raw.split(/[\s,，;；]+/) : raw;
     var out = [];
     for (var i = 0; i < arr.length; i++) {
-      var n = String(arr[i]).replace(/^\s+|\s+$/g, "");
+      var n = String(arr[i]).replace(/^\s+|\s+$/g, "").toLowerCase();
       if (n) out.push(n);
     }
     return out;
@@ -191,61 +353,47 @@ AELocalToolkit.organizer = (function () {
     if (!names || !names.length) return false;
     var target = String(itemName || "").toLowerCase();
     for (var i = 0; i < names.length; i++) {
-      var n = String(names[i]).toLowerCase();
       if (fuzzy) {
-        if (target.indexOf(n) !== -1) return true;
+        if (target.indexOf(names[i]) !== -1) return true;
       } else {
-        if (target === n) return true;
+        if (target === names[i]) return true;
       }
     }
     return false;
   }
 
-  // 将素材移到工程根目录（若已在根目录则跳过）。
-  function moveToRoot(item, rootFolder, summary) {
-    if (item.parentFolder === rootFolder) {
-      summary.skipped++;
-      return;
-    }
-    item.parentFolder = rootFolder;
-    summary.moved++;
-  }
-
-  function classifyItem(item, scheme, extMap, folders, summary, rootFolder, ignoreConfig, grouping) {
+  function classifyItem(run, item) {
     try {
+      var ignore = run.ignore;
       if (item instanceof CompItem) {
         // 忽略主合成：命中名称名单的合成留在工程根目录，不进入 Comp 文件夹。
-        if (ignoreConfig && ignoreConfig.enabled && nameMatchesIgnore(item.name, ignoreConfig.names, ignoreConfig.fuzzy)) {
-          moveToRoot(item, rootFolder, summary);
-          summary.ignoredMainComp = (summary.ignoredMainComp || 0) + 1;
+        if (ignore.enabled && nameMatchesIgnore(item.name, ignore.names, ignore.fuzzy)) {
+          moveToFolder(run, item, run.root);
+          run.summary.ignoredMainComp++;
           return;
         }
-        var compRule = findRuleByItemType(scheme, "CompItem");
-        var compPath = compRule ? compRule.path : "Comp";
-        moveToFolder(item, folders["$" + compPath], compPath, summary);
+        moveToFolder(run, item, run.targets["$" + run.compPath], run.compPath);
         return;
       }
 
       if (item.mainSource instanceof SolidSource) {
-        var solidRule = findRuleByItemType(scheme, "SolidSource");
-        var solidPath = solidRule ? solidRule.path : "Solids";
-        moveToFolder(item, folders["$" + solidPath], solidPath, summary);
+        moveToFolder(run, item, run.targets["$" + run.solidPath], run.solidPath);
         return;
       }
 
-      var ext = getFileExtension(item);
-      var targetPath = (ext && extMap[ext]) ? extMap[ext] : scheme.fallbackPath;
-      if (ext === "PSD" || ext === "PSB") {
-        var group = getPhotoshopFolder(item, targetPath, folders, grouping);
-        if (group) {
-          moveToFolder(item, group.folder, group.path, summary);
-          return;
-        }
+      var file = getFootageFile(item);
+      var ext = getFileExtension(file);
+      var targetPath = run.extensions[ext] || run.fallbackPath;
+      var folder = run.targets["$" + targetPath];
+      var source = getPhotoshopSource(run, file, ext);
+      if (source) {
+        folder = getPhotoshopFolder(run, folder, source);
+        targetPath += "/" + folder.name;
       }
-      moveToFolder(item, folders["$" + targetPath], targetPath, summary);
+      moveToFolder(run, item, folder, targetPath, source);
     } catch (e) {
-      summary.errors++;
-      summary.messages.push("Classify failed: " + item.name + " / " + e.toString());
+      run.summary.errors++;
+      run.summary.messages.push("Classify failed: " + item.name + " / " + e.toString());
     }
   }
 
@@ -259,22 +407,28 @@ AELocalToolkit.organizer = (function () {
     return null;
   }
 
-  function purgeEmptyFolders(folder, rootFolder, summary) {
-    for (var i = folder.numItems; i >= 1; i--) {
-      var subItem = folder.item(i);
-      if (subItem instanceof FolderItem) {
-        purgeEmptyFolders(subItem, rootFolder, summary);
-      }
+  function purgeEmptyFolders(run, progress) {
+    var pending = [run.root], folders = [];
+    while (pending.length) {
+      var folder = pending.pop();
+      folders.push(folder);
+      for (var i = folder.children.length - 1; i >= 0; i--) pending.push(folder.children[i]);
     }
-
-    if (folder !== rootFolder && folder.numItems === 0) {
-      try {
-        folder.remove();
-        summary.removedEmptyFolders++;
-      } catch (e) {
-        summary.errors++;
-        summary.messages.push("Remove empty folder failed: " + folder.name + " / " + e.toString());
+    // Filter to folders and visit descendants before their parents in reverse sibling order.
+    for (var k = folders.length - 1; k > 0; k--) {
+      folder = folders[k];
+      if (folder.hasAssignedItem || folder.item.numItems > 0) {
+        folder.parent.hasAssignedItem = true;
+      } else {
+        try {
+          folder.item.remove();
+          run.summary.removedEmptyFolders++;
+        } catch (e) {
+          run.summary.errors++;
+          run.summary.messages.push("Remove empty folder failed: " + folder.name + " / " + e.toString());
+        }
       }
+      if (progress && folder.original) progress.advance();
     }
   }
 
@@ -327,64 +481,127 @@ AELocalToolkit.organizer = (function () {
     return paths;
   }
 
-  function organizeProjectWithScheme(scheme) {
+  function openProgress(id, total) {
+    if (typeof id !== "string" || !/^organize-[0-9]{1,16}-[0-9]{1,10}$/.test(id)) return null;
+    var file;
+    try {
+      file = new File(Folder.temp.fullName + "/aelt-" + id + ".svg");
+      if (file.exists) return null;
+      file.encoding = "UTF-8";
+    } catch (e) { return null; }
+
+    var done = 0;
+    var written = -1;
+    var lastUpdate = 0;
+    var created = false;
+    var writable = true;
+    function publish(percent) {
+      if (!writable || percent === written) return;
+      var now = new Date().getTime();
+      if (lastUpdate && now - lastUpdate < 150) return;
+      lastUpdate = now;
+      try {
+        if (!file.open("w")) {
+          writable = created;
+          return;
+        }
+        created = true;
+        // The panel reads the percentage from the SVG's intrinsic width while AE is busy.
+        var saved;
+        try {
+          saved = file.write('<svg xmlns="http://www.w3.org/2000/svg" width="' + (percent + 1) + '" height="1"/>');
+        } finally {
+          if (file.close() && saved) written = percent;
+        }
+      } catch (e) { writable = created; }
+    }
+    function advance() { publish(Math.min(99, Math.floor(++done * 100 / total))); }
+    publish(0);
+    return {
+      advance: advance,
+      close: function () {
+        if (!created) return;
+        try { file.remove(); } catch (e) {}
+      }
+    };
+  }
+
+  function organizeProjectWithScheme(scheme, progressId) {
+    if (organizing) throw new Error("Project organization is already in progress.");
     var summary = createSummary();
     scheme = normalizeScheme(scheme);
     summary.scheme = scheme.name;
-    var ignoreConfig = getEffectiveIgnoreConfig(scheme);
-
-    if (!app.project) {
+    var project = app.project;
+    if (!project) {
       summary.ok = false;
       summary.messages.push("No AE project is open.");
       return summary;
     }
 
+    var progress = null;
     app.beginUndoGroup("AE Local Toolkit - Organize Project");
+    organizing = true;
     try {
-      var project = app.project;
-      var rootFolder = project.rootFolder;
-      var folders = {};
-      var allItems = [];
-      var targetPaths = collectTargetPaths(scheme);
-      var compRule = findRuleByItemType(scheme, 'CompItem');
-      var solidRule = findRuleByItemType(scheme, 'SolidSource');
-      targetPaths['$' + (compRule ? compRule.path : 'Comp')] = true;
-      targetPaths['$' + (solidRule ? solidRule.path : 'Solids')] = true;
-
-      for (var folderPath in targetPaths) {
-        if (Object.prototype.hasOwnProperty.call(targetPaths, folderPath)) {
-          folders[folderPath] = getOrCreateFolderPath(project, rootFolder, folderPath.slice(1));
-        }
-      }
-
-      for (var i = 1; i <= project.numItems; i++) {
-        var item = project.item(i);
-        if (!(item instanceof FolderItem)) {
-          allItems.push(item);
-        }
-      }
-
-      // 单遍整理：直接把每个素材移到其目标文件夹（已在目标则跳过），
-      // 省去“先全部移到根再分类”的二次重挂载，重挂载次数减半。
-      var extMap = buildExtensionMap(scheme);
-      var grouping = {project: project, cache: {}};
-      for (var k = 0; k < allItems.length; k++) {
-        classifyItem(allItems[k], scheme, extMap, folders, summary, rootFolder, ignoreConfig, grouping);
-      }
-
-      purgeEmptyFolders(rootFolder, rootFolder, summary);
+      var itemCount = project.numItems;
+      progress = openProgress(progressId, itemCount);
+      organizeItems(project, itemCount, scheme, summary, progress);
     } catch (e) {
       summary.ok = false;
       summary.errors++;
       summary.messages.push(e.toString());
     } finally {
-      app.endUndoGroup();
+      try { app.endUndoGroup(); } finally {
+        if (progress) progress.close();
+        organizing = false;
+      }
     }
-
     summary.ok = summary.ok && summary.errors === 0;
     return summary;
   }
 
+  function organizeItems(project, itemCount, scheme, summary, progress) {
+    var compRule = findRuleByItemType(scheme, "CompItem");
+    var solidRule = findRuleByItemType(scheme, "SolidSource");
+    var run = {
+      summary: summary,
+      folders: {},
+      targets: {},
+      folderCounts: {},
+      extensions: buildExtensionMap(scheme),
+      ignore: getEffectiveIgnoreConfig(scheme),
+      compPath: compRule ? compRule.path : "Comp",
+      solidPath: solidRule ? solidRule.path : "Solids",
+      fallbackPath: scheme.fallbackPath,
+      windows: typeof $ !== "undefined" && /windows/i.test($.os)
+    };
+    run.root = folderRecord(run, project.rootFolder);
+    run.root.original = true;
+    var items = [];
+    for (var i = 1; i <= itemCount; i++) {
+      var item = project.item(i);
+      if (item instanceof FolderItem) {
+        var folder = folderRecord(run, item);
+        folder.original = true;
+        indexChildFolder(folderRecord(run, item.parentFolder), folder);
+      } else {
+        items.push(item);
+      }
+    }
+
+    var paths = collectTargetPaths(scheme);
+    paths["$" + run.compPath] = true;
+    paths["$" + run.solidPath] = true;
+    for (var path in paths) {
+      if (Object.prototype.hasOwnProperty.call(paths, path)) {
+        run.targets[path] = getOrCreateFolderPath(run, path.slice(1));
+      }
+    }
+    for (var j = 0; j < items.length; j++) {
+      classifyItem(run, items[j]);
+      if (progress) progress.advance();
+    }
+    purgeEmptyFolders(run, progress);
+  }
 
   return {
     organizeProjectWithScheme: organizeProjectWithScheme

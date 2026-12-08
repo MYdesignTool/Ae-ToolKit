@@ -43,8 +43,8 @@ test('expression deletion records and edited replacements survive backup round t
  assert.equal(env.files.get('/extension/data/user-data.json'),before);
 });
 
-test('startup retries only confirmed non-execution, with bounded attempts and no overlapping calls',()=>{
- const timers=[],calls=[],ctx=context({window:{},document:{addEventListener(){}},setTimeout:(fn,delay)=>{const timer={fn,delay,cancelled:false};timers.push(timer);return timer;},clearTimeout:timer=>{timer.cancelled=true;},setStatus:()=>{},callHost:(name,args,cb)=>calls.push(cb)});
+test('startup queue timeouts retry only confirmed non-execution, with bounded attempts and no overlapping calls',()=>{
+ const timers=[],calls=[],ctx=context({window:{},document:{addEventListener(){}},setTimeout:(fn,delay)=>{const timer={fn,delay,cancelled:false};timers.push(timer);return timer;},clearTimeout:timer=>{timer.cancelled=true;},setStatus:()=>{},addDebug:()=>{},callHost:(name,args,cb)=>calls.push(cb)});
  run(ctx,'extension/client/js/app.js');let result;
  ctx.callStartupHost('AELT_bootstrap',[],value=>{result=value;});assert.equal(calls.length,1);
  calls.shift()({ok:false,error:{code:'host_timeout'}});assert.equal(result,undefined);assert.equal(calls.length,0);
@@ -54,4 +54,52 @@ test('startup retries only confirmed non-execution, with bounded attempts and no
  for(const code of ['host_busy','host_failed',undefined]){
   result=null;ctx.callStartupHost('AELT_bootstrap',[],value=>{result=value;});calls.shift()({ok:false,error:{code}});assert.equal(result.ok,false);
  }
+});
+
+function startupFixture(){
+ const timers=[],calls=[],logs=[],statuses=[],results=[];
+ const ctx=context({window:{},document:{addEventListener(){}},
+  setTimeout:(fn,delay)=>{const timer={fn,delay,cancelled:false};timers.push(timer);return timer;},
+  clearTimeout:timer=>{timer.cancelled=true;},setStatus:value=>statuses.push(value),
+  addDebug:(type,detail,force)=>logs.push({type,detail,force}),callHost:(name,args,callback)=>calls.push({name,callback})});
+ run(ctx,'extension/client/js/app.js');
+ return {ctx,timers,calls,logs,statuses,results,start(name='AELT_bootstrap'){ctx.callStartupHost(name,[],value=>results.push(value));},
+  retry(delay){const timer=timers.find(timer=>!timer.cancelled&&timer.delay===delay);assert.ok(timer,'pending retry '+delay);timer.cancelled=true;timer.fn();}};
+}
+const startupLayerError={ok:false,messages:['Error: After Effects error: layer does not have a source.']};
+
+test('bootstrap waits and recovers from the startup host error without user reconnect or overlapping requests',()=>{
+ const env=startupFixture();env.start();env.calls.shift().callback(startupLayerError);
+ assert.equal(env.results.length,0);assert.equal(env.calls.length,0);
+ assert.ok(env.statuses.at(-1).includes('正在等待 AE 就绪'));
+ assert.equal(env.logs[0].detail.result,startupLayerError);assert.equal(env.logs[0].force,true);
+ env.retry(1000);assert.equal(env.calls.length,1);
+ const success={ok:true,expressions:[]};env.calls.shift().callback(success);
+ assert.deepEqual(env.results,[success]);assert.ok(env.timers.every(timer=>timer.cancelled));
+});
+
+test('persistent bootstrap host errors stop after three delayed retries and retain the final diagnostic',()=>{
+ const env=startupFixture();env.start();
+ for(const delay of [1000,2000,4000]){env.calls.shift().callback(startupLayerError);assert.equal(env.results.length,0);assert.equal(env.calls.length,0);env.retry(delay);}
+ env.calls.shift().callback(startupLayerError);
+ assert.deepEqual(env.results,[startupLayerError]);assert.equal(env.logs.length,3);assert.ok(env.timers.every(timer=>timer.cancelled));
+});
+
+test('a queue timeout followed by bootstrap host errors shares the four-call startup limit',()=>{
+ const env=startupFixture();env.start();env.calls.shift().callback({ok:false,error:{code:'host_timeout'}});env.retry(1000);
+ for(const delay of [2000,4000]){env.calls.shift().callback(startupLayerError);assert.equal(env.results.length,0);env.retry(delay);}
+ env.calls.shift().callback(startupLayerError);
+ assert.deepEqual(env.results,[startupLayerError]);assert.equal(env.logs.length,3);assert.ok(env.timers.every(timer=>timer.cancelled));
+});
+
+test('startup host-error recovery is limited to bootstrap and never retries data, transport or business failures',()=>{
+ const cases=[
+  ...['AELT_setModuleBase','AELT_loadSettings','AELT_applyExpression','AELT_organizeProjectWithScheme'].map(name=>[name,startupLayerError]),
+  ['AELT_bootstrap',{ok:false,messages:['无效 JSON，位置 1']}],
+  ['AELT_bootstrap',{ok:false,messages:['无法读取：default-expressions.json']}],
+  ['AELT_bootstrap',{ok:false,messages:['无法解析 AE 返回结果：'+startupLayerError.messages[0]]}],
+  ['AELT_bootstrap',{...startupLayerError,error:{code:'host_failed'}}],
+  ['AELT_bootstrap',{ok:false,messages:[startupLayerError.messages[0],'another error']}]
+ ];
+ for(const [name,result] of cases){const env=startupFixture();env.start(name);env.calls.shift().callback(result);assert.deepEqual(env.results,[result],name);assert.equal(env.logs.length,0);assert.ok(env.timers.every(timer=>timer.cancelled));}
 });

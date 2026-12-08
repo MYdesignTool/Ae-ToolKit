@@ -187,10 +187,17 @@
       var waiting = setTimeout(function () { setStatus(t('正在等待 AE 就绪，其他扩展或面板可能仍在加载…')); }, 1500);
       callHost(name, args, function (result) {
         clearTimeout(waiting);
-        // Retry only when the native queue confirms the request never executed.
-        if (!result.ok && result.error && result.error.code === 'host_timeout' && retries++ < 1) {
+        var queueTimeout = result.error && result.error.code === 'host_timeout';
+        // Bootstrap only reads shipped defaults. AE can report this host error
+        // during startup and succeed once its other startup work has settled.
+        var bootstrapNotReady = name === 'AELT_bootstrap' && (!result.error || !result.error.code) &&
+          result.messages && result.messages.length === 1 &&
+          /^(?:Error:\s*)?After Effects error:\s*layer does not have a source\.?$/i.test(String(result.messages[0]).trim());
+        if (!result.ok && (queueTimeout && retries < 1 || bootstrapNotReady && retries < 3)) {
+          var delay = 1000 * Math.pow(2, retries++);
+          addDebug('startup-retry', { method:name, retry:retries, delay:delay, result:result }, true);
           setStatus(t('正在等待 AE 就绪，其他扩展或面板可能仍在加载…'));
-          setTimeout(attempt, 1000); return;
+          setTimeout(attempt, delay); return;
         }
         callback(result);
       });
@@ -213,6 +220,7 @@
       callStartupHost('AELT_bootstrap', [], function (result) {
         if (!result.ok) { reportStartupFailure('bootstrap', result); return; }
         state.rules = normalizeScheme(result.rules);
+        state.organizerProgressFolder = result.organizerProgressFolder || '';
         state.organizerSchemes = [cloneData(state.rules)]; state.selectedSchemeId = state.rules.id;
         state.defaultExpressions = result.expressions;
         state.expressions = visibleExpressions(); state.changelog = result.changelog;

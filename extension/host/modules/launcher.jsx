@@ -83,5 +83,5 @@ AELocalToolkit.launcher = (function () {
       return {ok:true};
     } catch (e) { return {ok:false,messages:[String(e)]}; }
   }
-  return {scanScripts:scanScripts,launchScript:launchScript};
+  return {scanScripts:scanScripts,launchScript:launchScript,browserFileUrl:browserFileUrl};
 })();

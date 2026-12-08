@@ -2,6 +2,7 @@
 window.AELT = {};
 var state = {
   ready: false, startupError: false, startupPending: false, rules: null, organizerSchemes: [], selectedSchemeId: 'preset-default',
+  organizerProgressFolder: '',
   changelog: null, defaultExpressions: [], expressions: [], selectedExpressionId: null, selection: null,
   expressionBusy: false, debugEntries: [], quietMode: false, debugMode: false, animationScale: 1,
   scriptFolder: '', scripts: [], favFilterOn: false, selectedScriptFsName: null, scriptBusy: false

@@ -30,7 +30,7 @@ callHost('AELT_getSelectedPropertySummary', [], function (result) {
 | `AELT_loadSettings` / `AELT_saveSettings` | 无 / `settings` | 读取或保存设置 |
 | `AELT_loadOrganizerSchemes` | 无 | 获取整理方案 |
 | `AELT_saveOrganizerScheme` / `AELT_deleteOrganizerScheme` | `scheme` / `id` | 保存或删除个人方案 |
-| `AELT_organizeProjectWithScheme` | `scheme` | 执行工程整理 |
+| `AELT_organizeProjectWithScheme` | `scheme, progressId?` | 执行工程整理，可通过临时标记向面板报告进度 |
 | `AELT_getSelectedPropertySummary` | `targets?` | 获取具体属性或图层变换目标的摘要 |
 | `AELT_applyExpression` | `expression, overwriteExisting, expectedSelection, targets?` | 应用表达式并核对选择目标 |
 | `AELT_removeExpressions` | `expectedSelection, targets?` | 移除当前目标属性的表达式 |

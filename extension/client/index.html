@@ -12,7 +12,7 @@
     <main class="app">
       <header class="topbar">
         <h1 class="brand"><span class="brand-icon" aria-hidden="true"><img class="brand-art" src="images/header-brand.webp" alt="" draggable="false" width="216" height="48" /></span><span class="brand-name">AE工具箱</span></h1>
-        <button type="button" class="version" id="versionLabel" aria-label="查看更新日志" aria-haspopup="dialog" aria-controls="changelogModal">0.7.1</button>
+        <button type="button" class="version" id="versionLabel" aria-label="查看更新日志" aria-haspopup="dialog" aria-controls="changelogModal">0.7.2</button>
       </header>
 
       <nav class="tabs" aria-label="功能导航" role="tablist">
@@ -43,10 +43,17 @@
         </div>
         <p class="muted">选择目标目录，输入后缀后按 Enter 添加标签。</p>
 
-        <div id="organizeProgress" class="organize-progress hidden">
+        <div id="organizeProgress" class="organize-progress hidden" data-phase="waiting">
           <div class="organize-progress-card">
-            <div class="organize-progress-track"><div class="organize-progress-indeterminate"></div></div>
-            <span class="organize-progress-label">正在整理工程，请稍候…</span>
+            <div class="organize-progress-heading">
+              <span class="organize-progress-indicator" aria-hidden="true"></span>
+              <span id="organizeProgressLabel" class="organize-progress-label" role="status">正在整理工程，请稍候…</span>
+              <span id="organizeProgressValue" class="organize-progress-value" aria-hidden="true" hidden></span>
+            </div>
+            <div class="organize-progress-track">
+              <progress id="organizeProgressBar" class="organize-progress-bar" max="100" aria-label="整理进度"></progress>
+              <div class="organize-progress-fill" aria-hidden="true"></div>
+            </div>
           </div>
         </div>
 
@@ -70,7 +77,8 @@
           <h2>素材路径规则</h2>
           <button class="ghost" id="addRuleBtn">添加规则</button>
         </div>
-        <div class="rule-grid editable" id="ruleGrid"></div>
+        <span id="ruleSortHelp" class="rule-sort-help">拖动手柄排序，也可用上下方向键、Home 或 End 移动。</span>
+        <div class="rule-grid editable" id="ruleGrid" role="list" aria-label="素材路径规则"></div>
       </section>
 
       <section class="view" id="expressionsView" role="tabpanel">

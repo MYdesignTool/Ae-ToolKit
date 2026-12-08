@@ -1,6 +1,36 @@
 {
-  "version": "0.7.1",
+  "version": "0.7.2",
   "entries": [
+    {
+      "version": "0.7.2",
+      "date": "2026-12-08",
+      "changes": [
+        "优化混合素材工程的整理，减少重复读取目录和解析 PSD、PSB 源路径的开销。",
+        "整理期间在扩展面板显示百分比进度，完成后显示结果。进度动效跟随面板设置和系统减少动态效果。",
+        "素材路径规则采用紧凑卡片布局。通过顶部手柄拖动或使用键盘调整顺序，随方案保存。",
+        "AE 启动期间遇到暂时性的素材来源错误时，仅对只读初始化请求安排有限次数的重试。"
+      ],
+      "changesEn": [
+        "Reduce repeated folder reads and PSD or PSB source-path parsing when organizing projects with mixed footage.",
+        "Show organization progress as a percentage in the panel and display the result on completion. Progress animations follow the panel settings and system reduced motion.",
+        "Use compact cards for footage rules. Reorder with the top drag handle or the keyboard and save the order with the scheme.",
+        "During AE startup, retry the read-only initialization request a limited number of times if AE reports a temporary missing source error."
+      ],
+      "highlights": [
+        {
+          "title": "优化混合素材工程整理",
+          "description": "减少重复目录读取和 Photoshop 源路径解析，整理进度直接在面板中显示。"
+        },
+        {
+          "title": "素材规则支持拖动排序",
+          "description": "通过卡片顶部的手柄调整顺序，路径和后缀仍可直接编辑，排序随方案保存。"
+        },
+        {
+          "title": "启动时自动恢复",
+          "description": "AE 启动期间出现暂时性的素材来源错误时，自动重试只读初始化请求。"
+        }
+      ]
+    },
     {
       "version": "0.7.1",
       "date": "2026-11-03",

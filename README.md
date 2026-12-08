@@ -1,6 +1,6 @@
 # AE Local Toolkit
 
-面向 After Effects 2023 及更新版本的离线工具箱：工程整理、脚本启动、批量表达式。当前版本 **0.7.1**。Windows 使用 AEGP + WebView2，macOS 保持 CEP；两平台共用界面与业务源码。
+面向 After Effects 2023 及更新版本的离线工具箱：工程整理、脚本启动、批量表达式。当前版本 **0.7.2**。Windows 使用 AEGP + WebView2，macOS 保持 CEP；两平台共用界面与业务源码。
 
 共享界面及 JSX 位于 `extension/`，Windows 原生宿主位于 `native/`；macOS CEP 路径最低支持 CEP 11，并兼容新版 CEP 12。
 
@@ -17,7 +17,7 @@
 
 ## 快速开始
 
-[GitHub Releases](https://github.com/MYdesignTool/Ae-ToolKit/releases) 提供 0.7.1：Windows 安装器自动发现 AE，并提供自定义 `Support Files` 路径，安装到 `Plug-ins/AeltToolkitWebView2`，从「窗口」菜单打开；macOS 将 CEP 文件夹放入 `/Library/Application Support/Adobe/CEP/extensions/`，从「窗口 > 扩展」打开。Windows 已有版本可直接运行新安装器覆盖升级，无需先卸载。两版都需允许脚本写入文件和访问网络。具体更新、数据和回退见 [安装说明](extension/docs/install.md)。
+从 [GitHub Releases](https://github.com/MYdesignTool/Ae-ToolKit/releases) 下载正式版安装包。Windows 安装器自动发现 AE，也支持指定 `Support Files` 路径。安装到 `Plug-ins/AeltToolkitWebView2` 后，从「窗口」菜单打开。macOS 将 CEP 文件夹放入 `/Library/Application Support/Adobe/CEP/extensions/`，从「窗口 > 扩展」打开。Windows 可直接运行新安装器覆盖升级。两版都需允许脚本写入文件和访问网络。具体更新、数据和回退见 [安装说明](extension/docs/install.md)。
 
 ## 功能说明
 

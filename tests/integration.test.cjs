@@ -1,13 +1,26 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const {context,run,storage,source}=require('./helpers.cjs');
 function projectFixture(){
- const all=[];let root;
- class Base {constructor(name){this.name=name;this.parentFolder=root;all.push(this);}}
- class FolderItem extends Base {get numItems(){return all.filter(item=>item.parentFolder===this).length;}item(i){return all.filter(item=>item.parentFolder===this)[i-1];}remove(){assert.equal(this.numItems,0);all.splice(all.indexOf(this),1);}}
+ const all=[],calls={moves:0,removedFolders:0,undo:[]};let root,nextId=1;
+ class Base {
+  constructor(name,parent=root){this.id=nextId++;this.name=name;this.parent=parent;if(parent)parent.children.push(this);all.push(this);}
+  get parentFolder(){return this.parent;}
+  set parentFolder(parent){if(!(this instanceof FolderItem))calls.moves++;this.detach();this.parent=parent;parent.children.push(this);}
+  detach(){if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}
+  remove(){this.detach();all.splice(all.indexOf(this),1);}
+ }
+ class FolderItem extends Base {
+  children=[];
+  items={addFolder:name=>new FolderItem(name,this)};
+  get numItems(){return this.children.length;}
+  item(i){return this.children[i-1];}
+  remove(){assert.equal(this.numItems,0);calls.removedFolders++;super.remove();}
+ }
  class CompItem extends Base{};class SolidSource{};
- root=new FolderItem('ROOT');root.parentFolder=null;all.splice(0,1);
- const project={rootFolder:root,items:{addFolder:name=>new FolderItem(name)},get numItems(){return all.length;},item:i=>all[i-1]};
- const ctx=context({AELocalToolkit:{},app:{project,beginUndoGroup:()=>{},endUndoGroup:()=>{}},FolderItem,CompItem,SolidSource});run(ctx,'extension/host/modules/organizer.jsx');
- return {ctx,root,all,FolderItem,CompItem,SolidSource,Base};
+ root=new FolderItem('ROOT');all.splice(0,1);
+ const project={rootFolder:root,items:root.items,get numItems(){return all.length;},item:i=>all[i-1]};
+ const app={project,beginUndoGroup:()=>calls.undo.push('begin'),endUndoGroup:()=>calls.undo.push('end')};
+ const ctx=context({AELocalToolkit:{},app,FolderItem,CompItem,SolidSource});run(ctx,'extension/host/modules/organizer.jsx');
+ return {ctx,root,all,calls,app,FolderItem,CompItem,SolidSource,Base};
 }
 test('organizer initializes without duplicated defaults and handles prototype-like folder names',()=>{
  const env=projectFixture();const image=new env.Base('image.png');image.file={name:'image.png'};const comp=new env.CompItem('Comp');const solid=new env.Base('Solid');solid.mainSource=new env.SolidSource();
@@ -61,7 +74,7 @@ test('same-named Photoshop files at different paths stay separate and reuse thei
  assert.equal(a.parentFolder.name,'Design.psd');assert.equal(b.parentFolder.name,'Design.psd (2)');
  const original=b.parentFolder;
  // Removing the earlier source must not renumber the remaining group.
- env.all.splice(env.all.indexOf(a),1);env.all.splice(env.all.indexOf(a2),1);
+ a.remove();a2.remove();
  assert.equal(organizePhotoshop(env).moved,0);assert.equal(b.parentFolder,original);
  const b3=photoshopFootage(env,'new import','D:/Two/Design.psd');
  assert.equal(organizePhotoshop(env).moved,1);assert.equal(b3.parentFolder,original);
@@ -96,6 +109,88 @@ test('Photoshop grouping avoids unrelated existing folder contents and safely fa
  assert.equal(organizePhotoshop(env).moved,0);
 });
 
+test('Photoshop grouping can reuse folders after unrelated items move elsewhere',()=>{
+ const env=projectFixture(),target=new env.FolderItem('PSD');
+ const mixed=target.items.addFolder('mixed'),usedName=target.items.addFolder('Poster.psd');
+ photoshopFootage(env,'first Photoshop file','/Art/Index.psd');
+ const comp=new env.CompItem('Composition',mixed);
+ const unrelated=new env.Base('Other',usedName);
+ const layer=photoshopFootage(env,'existing','/Art/Design.psd');layer.parentFolder=mixed;
+ const newLayer=photoshopFootage(env,'new','/Art/Design.psd');
+ const poster=photoshopFootage(env,'poster','/Art/Poster.psd');
+ const result=organizePhotoshop(env);
+ assert.equal(result.ok,true);
+ assert.equal(layer.parentFolder,mixed);assert.equal(newLayer.parentFolder,mixed);
+ assert.equal(poster.parentFolder,usedName);assert.equal(comp.parentFolder.name,'Comp');
+ assert.equal(unrelated.parentFolder.name,'Footage');
+});
+
+test('Photoshop grouping reuses the lowest suffix when occupied slots empty out of order',()=>{
+ const env=projectFixture(),target=new env.FolderItem('PSD');
+ const base=target.items.addFolder('Poster.psd'),next=target.items.addFolder('Poster.psd (2)');
+ const first=photoshopFootage(env,'first','/A/Poster.psd');
+ new env.Base('Other 2',next);
+ new env.Base('Other 1',base);
+ const second=photoshopFootage(env,'second','/B/Poster.psd');
+ const third=photoshopFootage(env,'third','/C/Poster.psd');
+ assert.equal(organizePhotoshop(env).ok,true);
+ assert.equal(first.parentFolder.name,'Poster.psd (3)');
+ assert.equal(second.parentFolder,base);
+ assert.equal(third.parentFolder,next);
+});
+
+test('a failed move leaves its new Photoshop group available to the next source',()=>{
+ const env=projectFixture();
+ const failed=photoshopFootage(env,'unmovable','/A/Poster.psd');
+ Object.defineProperty(failed,'parentFolder',{
+  get(){return this.parent;},
+  set(){throw new Error('Move rejected');}
+ });
+ const next=photoshopFootage(env,'next source','/B/Poster.psd');
+ const third=photoshopFootage(env,'another source','/C/Poster.psd');
+ const result=organizePhotoshop(env);
+ assert.equal(result.errors,1);
+ assert.equal(failed.parentFolder,env.root);
+ assert.equal(next.parentFolder.name,'Poster.psd');
+ assert.equal(third.parentFolder.name,'Poster.psd (2)');
+});
+
+test('organizer publishes real progress for the panel and removes the marker on every exit',()=>{
+ const env=projectFixture(),disk=storage(),updates=[];let now=0;
+ const marker='/tmp/aelt-organize-1-2.svg';
+ env.ctx.File=disk.context.File;
+ env.ctx.Folder={temp:{fullName:'/tmp'}};
+ env.ctx.Date=class {getTime(){return now+=160;}};
+ env.ctx.Window=function(){assert.fail('organizer opened an independent window');};
+ const write=env.ctx.File.prototype.write;
+ env.ctx.File.prototype.write=function(svg){
+  assert.equal(this.fullName,marker);
+  updates.push([Number(svg.match(/width="(\d+)"/)[1])-1,env.calls.moves,env.calls.removedFolders]);
+  return write.call(this,svg);
+ };
+ const exec=()=>require('node:vm').runInContext('AELocalToolkit.organizer.organizeProjectWithScheme({rules:[]}, "organize-1-2")',env.ctx);
+ const parent=new env.FolderItem('Old'),nested=parent.items.addFolder('Nested');
+ for(let i=0;i<9;i++)new env.Base('footage '+i,nested);
+ const photoshop=photoshopFootage(env,'layer','/Art/Progress.psd');photoshop.parentFolder=nested;
+ env.calls.moves=0;
+ const result=exec();
+ assert.equal(result.ok,true);assert.equal(result.removedEmptyFolders,4);
+ assert.equal(photoshop.parentFolder.name,'Progress.psd');
+ assert.deepEqual(updates[0],[0,0,0]);assert.deepEqual(updates.at(-1),[99,10,4]);
+ assert.ok(updates.some(([percent,moved])=>percent>0&&percent<99&&moved>0&&moved<10));
+ assert.ok(updates.some(([percent,moved,removed])=>percent<99&&moved===10&&removed>0));
+ assert.ok(updates.every(([percent],i)=>i===0||percent>updates[i-1][0]));
+ assert.deepEqual(env.calls.undo,['begin','end']);assert.equal(disk.files.has(marker),false);
+ updates.length=0;
+ env.app.project.item=()=>{throw Error('Project read failed');};
+ assert.equal(exec().ok,false);
+ assert.deepEqual(env.calls.undo,['begin','end','begin','end']);
+ assert.equal(disk.files.has(marker),false);assert.deepEqual(updates.map(([percent])=>percent),[0]);
+ env.app.project.item=i=>env.all[i-1];
+ disk.fault.open=(file,mode)=>file===marker&&mode==='w';
+ assert.equal(exec().ok,true);assert.equal(disk.files.has(marker),false);
+});
+
 test('launcher accepts uppercase extensions, nested matching images and literal percent paths',()=>{
  const env=storage({decodeFilePaths:true});env.folders.add('/scripts');env.folders.add('/scripts/Sub');env.folders.add('/scripts/(ignore)');
  env.files.set('/scripts/Sub/Tool.JSX','');env.files.set('/scripts/Sub/Tool.jpg','image');env.files.set('/scripts/percent%20.jsx','');env.files.set('/scripts/(ignore)/hidden.jsx','');
@@ -109,10 +204,12 @@ test('old folder-format schemes are migrated only at the storage boundary',()=>{
 });
 test('host loads ordered UTF-8 module text without evalFile path conversion',()=>{
  const env=storage();env.files.set('/extension/CSXS/manifest.xml','manifest');for(const file of ['default-expressions.json','changelog.json'])env.files.set('/extension/data/'+file,source('extension/data/'+file));
+ env.context.Folder.temp=new env.context.Folder('C:/Temp/中文 #100%');
  const modules=['lib/json.jsx','modules/storage.jsx','modules/organizer.jsx','modules/expressions.jsx','modules/launcher.jsx'];for(const file of modules)env.files.set('/extension/host/'+file,source('extension/host/'+file));
  const reads=[],read=env.context.File.prototype.read;env.context.File.prototype.read=function(){if(this.fullName.includes('/host/')){assert.equal(this.encoding,'UTF-8');reads.push(this.fullName);}return read.call(this);};
  env.context.$={evalFile:()=>{throw Error('Cannot convert to encoded path');}};env.context.app={version:'24.0'};run(env.context,'extension/host/index.jsx');
  assert.equal(JSON.parse(env.call('AELT_setModuleBase("/extension")')).ok,true);assert.equal(reads.length,5);assert.equal(JSON.parse(env.call('AELT_bootstrap()')).expressions.length,2);assert.equal(JSON.parse(env.call('AELT_setModuleBase("/extension")')).ok,true);assert.equal(reads.length,5);
+ assert.equal(decodeURIComponent(new URL(JSON.parse(env.call('AELT_bootstrap()')).organizerProgressFolder).pathname),'/C:/Temp/中文 #100%');
  env.context.AELocalToolkit.expressions={stale:true};
  assert.equal(JSON.parse(env.call('AELT_setModuleBase("/extension",true)')).ok,true);assert.equal(reads.length,10);
  assert.equal(typeof env.context.AELocalToolkit.expressions.getSelectedPropertySummary,'function','panel reload replaces cached host modules');

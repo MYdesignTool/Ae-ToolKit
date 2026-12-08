@@ -58,7 +58,9 @@ function AELT_ping() {
 function AELT_bootstrap() {
   try {
     var storage = AELocalToolkit.storage;
-    return AELocalToolkit.returnResult({ ok: true, rules: storage.readData('organizer-rules.json'), expressions: storage.readData('default-expressions.json').expressions, changelog: storage.readData('changelog.json') });
+    var progressFolder = '';
+    try { if (Folder.temp) progressFolder = AELocalToolkit.launcher.browserFileUrl(Folder.temp); } catch (e) {}
+    return AELocalToolkit.returnResult({ ok: true, rules: storage.readData('organizer-rules.json'), expressions: storage.readData('default-expressions.json').expressions, changelog: storage.readData('changelog.json'), organizerProgressFolder: progressFolder });
   } catch (e) { return AELocalToolkit.error(e); }
 }
 function AELT_loadSettings() { return AELocalToolkit.storage.loadSettings(); }
@@ -78,8 +80,8 @@ function AELT_deleteOrganizerScheme(id) {
   try { AELocalToolkit.storage.deleteScheme(id); return AELocalToolkit.returnResult({ ok: true }); }
   catch (e) { return AELocalToolkit.error(e); }
 }
-function AELT_organizeProjectWithScheme(scheme) {
-  try { return AELocalToolkit.returnResult(AELocalToolkit.organizer.organizeProjectWithScheme(scheme)); }
+function AELT_organizeProjectWithScheme(scheme, progressId) {
+  try { return AELocalToolkit.returnResult(AELocalToolkit.organizer.organizeProjectWithScheme(scheme, progressId)); }
   catch (e) { return AELocalToolkit.error(e); }
 }
 function AELT_getSelectedPropertySummary(targets) { return AELocalToolkit.returnResult(AELocalToolkit.expressions.getSelectedPropertySummary(targets)); }

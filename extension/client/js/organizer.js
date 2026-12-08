@@ -11,6 +11,8 @@
   // 保证发给 host 的数据结构与旧版完全一致。
   // ==========================================================================
   var organizerSaved = Object.create(null), organizerName = '', organizerSaving = false, organizerSaveError = '';
+  var organizerProgressValueMotion = null;
+  var ruleDrag = null;
   var ORG_FOLDER_DEFAULTS = { comp: "Comp", solid: "Solids", fallback: "Footage" };
   function normalizeRulePath(value) {
     return normalizePath(String(value || '').replace(/[／＼]/g, '/'));
@@ -47,13 +49,13 @@
   }
   function createRuleExtensionEditor(container, values) {
     var tokens = uniqueRuleExtensions(normalizeExtensions(values)), composing = false;
-    container.innerHTML = '<div class="rule-extension-input"><span class="rule-tag-tokens"></span><input data-rule-extensions type="text" autocomplete="off" spellcheck="false" /></div>' +
-      '<span class="rule-tag-error" role="alert" hidden></span>';
-    var box = container.querySelector('.rule-extension-input'), list = container.querySelector('.rule-tag-tokens'), input = container.querySelector('input'), error = container.querySelector('.rule-tag-error');
+    var tags = container.querySelector('.rule-extension-tags'), list = tags.querySelector('.rule-tag-tokens');
+    var input = container.querySelector('[data-rule-extensions]'), error = container.querySelector('.rule-tag-error');
     function value() { return uniqueRuleExtensions(tokens.concat(parseRuleTags(input.value, 'extensions'))); }
     function reportInvalid() {
       error.textContent = t('后缀只填写字母、数字、短横线或下划线，例如 PNG。');
-      error.hidden = false; input.setAttribute('aria-invalid', 'true');
+      error.hidden = false; input.setAttribute('aria-invalid', 'true'); tags.classList.add('is-invalid');
+      if (document.activeElement === input) tags.scrollTop = tags.scrollHeight;
     }
     function render() {
       list.innerHTML = tokens.map(function (token, index) {
@@ -67,7 +69,11 @@
       if (composing) return false;
       var added = parseRuleTags(input.value, 'extensions');
       if (added.some(function (token) { return !validRuleTag(token, 'extensions'); })) { reportInvalid(); return false; }
-      tokens = uniqueRuleExtensions(tokens.concat(added)); input.value = ''; error.hidden = true; input.removeAttribute('aria-invalid'); render(); organizerEdited(); return true;
+      var previousCount = tokens.length;
+      tokens = uniqueRuleExtensions(tokens.concat(added)); input.value = ''; error.hidden = true;
+      input.removeAttribute('aria-invalid'); tags.classList.remove('is-invalid'); render();
+      if (tokens.length > previousCount) tags.scrollTop = tags.scrollHeight;
+      organizerEdited(); return true;
     }
     input.addEventListener('compositionstart', function () { composing = true; });
     input.addEventListener('compositionend', function () { composing = false; });
@@ -75,17 +81,19 @@
       if (composing || event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter') { event.preventDefault(); commit(); }
     });
+    input.addEventListener('focus', function () { tags.scrollTop = tags.scrollHeight; });
     input.addEventListener('blur', function () { if (input.value.trim()) commit(); });
-    box.addEventListener('click', function (event) {
+    tags.addEventListener('click', function (event) {
       var remove = event.target.closest('[data-token-remove]');
       if (remove) { tokens.splice(Number(remove.dataset.tokenRemove), 1); render(); organizerEdited(); input.focus(); }
-      else if (event.target === box || event.target === list) input.focus();
+      else if (event.target === tags) input.focus();
     });
     container._ruleTags = {value:value, refresh:render}; render();
   }
   function refreshRuleTagLabels() {
     els.ruleGrid.querySelectorAll('[data-rule-path-editor]').forEach(function (container) { container._rulePath.refresh(); });
     els.ruleGrid.querySelectorAll('[data-rule-tags="extensions"]').forEach(function (container) { container._ruleTags.refresh(); });
+    ruleCards().forEach(refreshRuleHandle);
     if (AELT.organizerPaths) AELT.organizerPaths.refresh();
     renderIgnoreNameTags();
   }
@@ -214,7 +222,7 @@
   function getSchemeFromEditor() {
     var current = getSelectedScheme();
     var rules = [];
-    var cards = els.ruleGrid.querySelectorAll("[data-rule-index]");
+    var cards = ruleCards();
     for (var i = 0; i < cards.length; i++) {
       var pathInput = cards[i].querySelector('[data-rule-path]');
       var extensionsInput = cards[i].querySelector('[data-rule-tags="extensions"]')._ruleTags;
@@ -288,6 +296,7 @@
   }
 
   function renderRules(draft) {
+    finishRuleDrag(false);
     if (AELT.organizerPaths) AELT.organizerPaths.close(false);
     var scheme = draft || getSelectedScheme();
     state.selectedSchemeId = scheme.id;
@@ -305,25 +314,182 @@
 
     var html = "";
     visibleRules.forEach(function (rule, index) {
-      html += '<div class="rule-item" data-rule-index="' + index + '">';
-
-      // Header row
-      html += '<div class="rule-header">';
+      var suffixInputId = 'ruleSuffixInput-' + index;
+      html += '<div class="rule-item" role="listitem" data-rule-index="' + index + '"><div class="rule-card">';
+      html += '<button type="button" class="rule-drag-handle" data-rule-handle data-i18n-title="拖动排序" aria-describedby="ruleSortHelp"></button>';
+      html += '<div class="rule-card-fields">';
       html += '<div class="field"><span data-i18n="文件夹路径">' + escapeHtml(t('文件夹路径')) + '</span><div class="rule-path-editor" data-rule-path-editor></div></div>';
-      html += '<button class="icon-btn danger" data-i18n-title="删除规则" data-remove-rule="' + index + '" title="' + escapeHtml(t('删除规则')) + '">✖</button>';
-      html += '</div>';
-
-      // File types
-      html += '<div class="field"><span data-i18n="文件后缀标签">' + escapeHtml(t('文件后缀标签')) + '</span><div class="rule-tag-editor" data-rule-tags="extensions"></div></div>';
-
-      html += '</div>';  // end rule-item
+      html += '<div class="field rule-extension-field" data-rule-tags="extensions"><label for="' + suffixInputId + '" data-i18n="文件后缀标签">' + escapeHtml(t('文件后缀标签')) + '</label>' +
+        '<div class="rule-extension-input rule-extension-tags"><span class="rule-tag-tokens"></span>' +
+        '<input id="' + suffixInputId + '" data-rule-extensions type="text" autocomplete="off" spellcheck="false" /></div>' +
+        '<span class="rule-tag-error" role="alert" hidden></span></div>';
+      html += '</div><button type="button" class="icon-btn rule-remove" data-i18n-title="删除规则" data-remove-rule title="' + escapeHtml(t('删除规则')) + '">' +
+        '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 5l6 6m0-6-6 6" /></svg></button></div></div>';
     });
     els.ruleGrid.innerHTML = html || '<div class="selection-status" data-i18n="暂无规则">' + escapeHtml(t('暂无规则')) + '</div>';
-    els.ruleGrid.querySelectorAll('[data-rule-index]').forEach(function (card, index) {
-      createRulePathEditor(card.querySelector('[data-rule-path-editor]'), visibleRules[index].path, index);
+    ruleCards().forEach(function (card, index) {
+      createRulePathEditor(card.querySelector('[data-rule-path-editor]'), visibleRules[index].path);
       createRuleExtensionEditor(card.querySelector('[data-rule-tags="extensions"]'), visibleRules[index].extensions || []);
+      refreshRuleHandle(card);
     });
     syncOrganizerSaveUI();
+  }
+
+  function ruleCards() { return Array.from(els.ruleGrid.querySelectorAll('[data-rule-index]')); }
+
+  function refreshRuleHandle(card) {
+    var path = card.querySelector('[data-rule-path]').value || t('文件夹路径');
+    var handle = card.querySelector('[data-rule-handle]');
+    handle.title = t('拖动排序');
+    handle.setAttribute('aria-label', t('排序规则：{path}', {path:path}));
+  }
+
+  function cancelRuleSlide(surface) {
+    if (surface._ruleSlide) surface._ruleSlide.cancel();
+    surface._ruleSlide = null;
+  }
+
+  function slideRuleSurface(surface, offset) {
+    if (Math.abs(offset) < .5) return;
+    var animation = animateMotion(surface, [{transform:'translateY(' + offset + 'px)'}, {transform:'translateY(0)'}], {
+      duration:400, easing:'cubic-bezier(.2,.75,.2,1)'
+    });
+    surface._ruleSlide = animation;
+    animation.onfinish = function () { if (surface._ruleSlide === animation) surface._ruleSlide = null; };
+  }
+
+  function moveRuleCard(card, before, draggedCard) {
+    if (before === card || before === card.nextElementSibling) return false;
+    // Sample the visible positions so another move can interrupt a slide without snapping.
+    var poses = [];
+    if (allowMotion()) {
+      var cards = ruleCards(), from = cards.indexOf(card), to = before ? cards.indexOf(before) : cards.length;
+      poses = cards.slice(Math.min(from, to), Math.max(from + 1, to)).filter(function (row) {
+        return row !== draggedCard;
+      }).map(function (row) {
+        var surface = row.querySelector('.rule-card');
+        return {surface:surface, top:surface.getBoundingClientRect().top};
+      });
+    }
+    poses.forEach(function (pose) { cancelRuleSlide(pose.surface); });
+    els.ruleGrid.insertBefore(card, before);
+    poses.forEach(function (pose) { pose.offset = pose.top - pose.surface.getBoundingClientRect().top; });
+    poses.forEach(function (pose) { slideRuleSurface(pose.surface, pose.offset); });
+    return true;
+  }
+
+  function commitRuleOrder(card) {
+    var cards = ruleCards();
+    cards.forEach(function (row, index) { row.dataset.ruleIndex = index; });
+    organizerEdited();
+    var path = card.querySelector('[data-rule-path]').value || t('文件夹路径');
+    setStatus(t('已将 {path} 移到第 {position} 项，共 {total} 项。', {path:path, position:cards.indexOf(card) + 1, total:cards.length}));
+  }
+
+  function scheduleRuleDrag() {
+    if (ruleDrag.frame) return;
+    ruleDrag.frame = requestAnimationFrame(function () {
+      ruleDrag.frame = 0;
+      paintRuleDrag(true);
+    });
+  }
+
+  function paintRuleDrag(autoScroll) {
+    var drag = ruleDrag, grid = els.ruleGrid;
+    var scroller = drag.scroller, bounds = scroller.getBoundingClientRect();
+    var band = Math.min(46, bounds.height / 4);
+    var edge = drag.y < bounds.top + band ? drag.y - bounds.top - band : Math.max(0, drag.y - (bounds.bottom - band));
+    var oldScroll = scroller.scrollTop;
+    if (autoScroll && edge) scroller.scrollTop += Math.max(-16, Math.min(16, edge * .36));
+
+    var origin = grid.getBoundingClientRect().top + grid.clientTop - grid.scrollTop;
+    var top = drag.y - drag.grabOffset;
+    var midpoint = top - origin + drag.card.offsetHeight / 2;
+    // Layout offsets exclude the transforms used to draw the neighboring cards' slides.
+    var before = ruleCards().find(function (row) { return row !== drag.card && midpoint < row.offsetTop + row.offsetHeight / 2; }) || null;
+    moveRuleCard(drag.card, before, drag.card);
+    drag.surface.style.transform = 'translateY(' + (top - drag.card.getBoundingClientRect().top) + 'px)';
+    if (oldScroll !== scroller.scrollTop) scheduleRuleDrag();
+  }
+
+  function finishRuleDrag(commit) {
+    var drag = ruleDrag;
+    if (!drag) return;
+    ruleDrag = null;
+    if (drag.frame) cancelAnimationFrame(drag.frame);
+    if (els.ruleGrid.hasPointerCapture(drag.id)) els.ruleGrid.releasePointerCapture(drag.id);
+    if (!drag.active) return;
+
+    var top = drag.surface.getBoundingClientRect().top;
+    if (!commit) moveRuleCard(drag.card, drag.originalNext, drag.card);
+    drag.card.classList.remove('is-rule-dragging');
+    drag.surface.style.removeProperty('transform');
+    if (commit && drag.originalNext !== drag.card.nextElementSibling) commitRuleOrder(drag.card);
+    if (allowMotion()) slideRuleSurface(drag.surface, top - drag.surface.getBoundingClientRect().top);
+  }
+
+  function bindRuleSorting() {
+    var grid = els.ruleGrid, view = $('organizerView');
+    function followScroll() { if (ruleDrag && ruleDrag.active) scheduleRuleDrag(); }
+    grid.addEventListener('scroll', followScroll, {passive:true});
+    view.addEventListener('scroll', followScroll, {passive:true});
+    grid.addEventListener('pointerdown', function (event) {
+      var handle = event.target.closest('[data-rule-handle]');
+      if (!handle || handle.disabled || organizerSaving || ruleDrag || !event.isPrimary || event.button !== 0) return;
+      var card = handle.closest('[data-rule-index]'), surface = card.querySelector('.rule-card');
+      event.preventDefault();
+      ruleDrag = {id:event.pointerId, y:event.clientY, startY:event.clientY, grabOffset:event.clientY - surface.getBoundingClientRect().top,
+        card:card, surface:surface, originalNext:card.nextElementSibling, active:false, frame:0,
+        scroller:getComputedStyle(grid).overflowY === 'auto' ? grid : view};
+    });
+    window.addEventListener('pointermove', function (event) {
+      if (!ruleDrag || event.pointerId !== ruleDrag.id) return;
+      ruleDrag.y = event.clientY;
+      if (!ruleDrag.active) {
+        if (Math.abs(ruleDrag.y - ruleDrag.startY) < 5) return;
+        grid.setPointerCapture(event.pointerId);
+        ruleDrag.active = true;
+        cancelRuleSlide(ruleDrag.surface);
+        ruleDrag.card.classList.add('is-rule-dragging');
+      }
+      scheduleRuleDrag();
+    });
+    window.addEventListener('pointerup', function (event) {
+      if (!ruleDrag || event.pointerId !== ruleDrag.id) return;
+      ruleDrag.y = event.clientY;
+      if (ruleDrag.active) paintRuleDrag(false);
+      finishRuleDrag(true);
+    });
+    window.addEventListener('pointercancel', function (event) {
+      if (ruleDrag && event.pointerId === ruleDrag.id) finishRuleDrag(false);
+    });
+    grid.addEventListener('lostpointercapture', function (event) {
+      if (event.target === grid && ruleDrag && event.pointerId === ruleDrag.id) finishRuleDrag(false);
+    });
+    window.addEventListener('pointerout', function (event) {
+      if (!event.relatedTarget && ruleDrag && !ruleDrag.active && event.pointerId === ruleDrag.id) finishRuleDrag(false);
+    });
+    window.addEventListener('blur', function () { finishRuleDrag(false); });
+    window.addEventListener('keydown', function (event) {
+      if (!ruleDrag || (event.key !== 'Escape' && event.key !== 'Tab')) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
+      finishRuleDrag(false);
+    }, true);
+    grid.addEventListener('keydown', function (event) {
+      var handle = event.target.closest('[data-rule-handle]');
+      if (!handle || handle.disabled || ruleDrag || event.altKey || event.ctrlKey || event.metaKey) return;
+      var card = handle.closest('[data-rule-index]'), before;
+      if (event.key === 'ArrowUp') before = card.previousElementSibling || card;
+      else if (event.key === 'ArrowDown') before = card.nextElementSibling ? card.nextElementSibling.nextElementSibling : null;
+      else if (event.key === 'Home') before = grid.firstElementChild;
+      else if (event.key === 'End') before = null;
+      else return;
+      event.preventDefault();
+      if (!moveRuleCard(card, before, null)) return;
+      handle.focus({preventScroll:true});
+      handle.scrollIntoView({block:'nearest'});
+      commitRuleOrder(card);
+    });
   }
 
   function loadOrganizerSchemesFromHost() {
@@ -345,6 +511,8 @@
   }
 
  function organizeProject() {
+   if (els.organizeBtn && els.organizeBtn.disabled) return;
+   finishRuleDrag(false);
    var scheme = buildHostScheme();
    // 注入“忽略主合成”全局设置（来自客户端设置缓存，即时生效；不写入方案文件）。
    scheme.ignoreMainComp = AELT.settings.get("ignoreMainComp", false) === true;
@@ -359,29 +527,78 @@
    }
 
     if (els.organizeBtn) els.organizeBtn.disabled = true;
-    showOrganizeProgress();
+    var progressId = createId('organize');
+    var stopProgress = showOrganizeProgress(progressId);
     setStatus(t("正在整理工程：") + scheme.name);
-    callHost('AELT_organizeProjectWithScheme', [scheme], function (result) {
-        hideOrganizeProgress();
-        if (els.organizeBtn) els.organizeBtn.disabled = false;
+    callHost('AELT_organizeProjectWithScheme', [scheme, progressId], function (result) {
+        if (stopProgress) stopProgress();
         if (!result.ok) {
+          hideOrganizeProgress();
           setStatus((result.messages && result.messages[0]) || t("整理失败。"));
           return;
         }
+        finishOrganizeProgress();
         var ignoredMsg = result.ignoredMainComp > 0 ? t('，忽略主合成 {count} 项', {count:result.ignoredMainComp}) : '';
         setStatus(t('整理完成：移动 {moved} 项，跳过 {skipped} 项，错误 {errors} 个{ignored}。', {moved:result.moved, skipped:result.skipped, errors:result.errors, ignored:ignoredMsg}));
         showToast(t('整理完成：移动 {count} 项', {count:result.moved}), 'success');
       });
   }
 
-  function showOrganizeProgress() {
-    var el = document.getElementById("organizeProgress");
-    if (el) el.classList.remove("hidden");
+  function updateOrganizeProgress(percent) {
+    var progress = $("organizeProgress"), bar = $("organizeProgressBar"), value = $("organizeProgressValue");
+    if (percent < 0 || percent > 100 || (bar.hasAttribute('value') && percent <= bar.value)) return;
+    bar.value = percent;
+    value.textContent = percent + '%';
+    value.hidden = false;
+    progress.dataset.phase = 'running';
+    progress.style.setProperty('--organize-fill', percent / 100);
+    if (organizerProgressValueMotion) organizerProgressValueMotion.cancel();
+    organizerProgressValueMotion = allowMotion() ? animateMotion(value, [
+      {opacity:.65, transform:'translateY(3px)'}, {opacity:1, transform:'translateY(0)'}
+    ], {duration:300, easing:'cubic-bezier(.2,0,0,1)'}) : null;
+  }
+
+  function showOrganizeProgress(id) {
+    var progress = $("organizeProgress");
+    progress.dataset.phase = 'waiting';
+    progress.style.removeProperty('--organize-fill');
+    $("organizeProgressLabel").textContent = t('正在整理工程，请稍候…');
+    $("organizeProgressBar").removeAttribute('value');
+    $("organizeProgressValue").hidden = true;
+    progress.classList.remove('hidden');
+    if (!state.organizerProgressFolder) return null;
+
+    // Image loads use the panel's existing file:// resource access and do not call back into AE.
+    var url = state.organizerProgressFolder + '/aelt-' + id + '.svg';
+    var probe = new Image(), sequence = 0, timer;
+    function poll() { probe.src = url + '?sample=' + (++sequence); }
+    function next() { timer = setTimeout(poll, 200); }
+    probe.onload = function () {
+      if (probe.naturalHeight === 1) updateOrganizeProgress(probe.naturalWidth - 1);
+      next();
+    };
+    probe.onerror = next;
+    poll();
+    return function () {
+      clearTimeout(timer);
+      probe.onload = probe.onerror = null;
+    };
+  }
+
+  function finishOrganizeProgress() {
+    var progress = $("organizeProgress"), duration = allowMotion() ? motionTime(960) : 200;
+    updateOrganizeProgress(100);
+    progress.style.setProperty('--organize-complete-time', duration + 'ms');
+    progress.dataset.phase = 'complete';
+    $("organizeProgressLabel").textContent = t('整理完成');
+    setTimeout(hideOrganizeProgress, duration);
   }
 
   function hideOrganizeProgress() {
-    var el = document.getElementById("organizeProgress");
-    if (el) el.classList.add("hidden");
+    if (organizerProgressValueMotion) organizerProgressValueMotion.cancel();
+    organizerProgressValueMotion = null;
+    $("organizeProgress").classList.add('hidden');
+    if (els.organizeBtn) els.organizeBtn.disabled = false;
   }
 
   function rememberOrganizerSchemes() {
@@ -411,7 +628,10 @@
     [els.newSchemeBtn,els.renameSchemeBtn,els.copySchemeBtn,els.deleteSchemeBtn,els.addRuleBtn].forEach(function (button) { button.disabled = organizerSaving; });
     els.deleteSchemeBtn.disabled = organizerSaving || !canDeleteScheme(scheme);
     els.deleteSchemeBtn.title = canDeleteScheme(scheme) ? '' : t('至少保留一个已保存的整理方案。');
-    els.ruleGrid.querySelectorAll('input,button').forEach(function (input) { input.disabled = organizerSaving; });
+    var sortable = els.ruleGrid.childElementCount > 1;
+    els.ruleGrid.querySelectorAll('input,button').forEach(function (input) {
+      input.disabled = organizerSaving || (!sortable && input.hasAttribute('data-rule-handle'));
+    });
   }
   function organizerEdited() { organizerSaveError = ''; syncOrganizerSaveUI(); }
   function closeSchemeMenu() { els.schemeMenu.hidden = true; els.schemeMenuBtn.setAttribute('aria-expanded', 'false'); }
@@ -433,6 +653,7 @@
   }
   function guardOrganizerDraft(action) {
     if (organizerSaving) return;
+    finishRuleDrag(false);
     if (!organizerDirty()) { action(); return; }
     showConfirmDialog(t('当前方案有未保存修改。放弃这些修改并继续？'), function (ok) { if (ok) { discardOrganizerDraft(); action(); } }, {title:t('未保存的方案'),confirmLabel:t('放弃修改')});
   }
@@ -485,6 +706,7 @@
   }
   function saveScheme(copy) {
     closeSchemeMenu(); if (organizerSaving) return;
+    finishRuleDrag(false);
     var selected = getSelectedScheme(), scheme = buildHostScheme(), validation = validateScheme(scheme);
     if (!validation.ok) { setStatus(validation.message); showToast(validation.message, 'error'); return; }
     if (copy || selected.builtin) {
@@ -520,6 +742,7 @@
   }
   function addRule() {
     if (organizerSaving) return;
+    finishRuleDrag(false);
     var scheme = getSchemeFromEditor(); scheme.rules.push({path:'Footage/New Folder',itemTypes:[],extensions:[]}); renderRules(scheme);
   }
   function replaceOrAppendScheme(scheme) {
@@ -527,6 +750,7 @@
     if (index >= 0) state.organizerSchemes[index] = scheme; else state.organizerSchemes.push(scheme);
   }
   function bindOrganizerEvents() {
+    bindRuleSorting();
     els.schemeSelect.addEventListener('change', function () { selectOrganizerScheme(els.schemeSelect.value); });
     els.schemeMenuBtn.addEventListener('click', function () { els.schemeMenu.hidden = !els.schemeMenu.hidden; els.schemeMenuBtn.setAttribute('aria-expanded', String(!els.schemeMenu.hidden)); });
     els.schemeMenuBtn.addEventListener('keydown', function (event) { if (event.key === 'ArrowDown') { event.preventDefault(); els.schemeMenu.hidden = false; els.schemeMenuBtn.setAttribute('aria-expanded','true'); els.newSchemeBtn.focus(); } });
@@ -537,10 +761,15 @@
     els.copySchemeBtn.addEventListener('click', function () { saveScheme(true); }); els.saveSchemeBtn.addEventListener('click', function () { saveScheme(false); });
     els.discardSchemeBtn.addEventListener('click', restoreOrganizerScheme);
     els.deleteSchemeBtn.addEventListener('click', deleteScheme); els.addRuleBtn.addEventListener('click', addRule);
-    els.ruleGrid.addEventListener('input', organizerEdited);
+    els.ruleGrid.addEventListener('input', function (event) {
+      if (event.target.hasAttribute('data-rule-path')) refreshRuleHandle(event.target.closest('[data-rule-index]'));
+      organizerEdited();
+    });
     els.ruleGrid.addEventListener('click', function (event) {
       var button = event.target.closest('[data-remove-rule]'); if (!button || organizerSaving) return;
-      var scheme = getSchemeFromEditor(); scheme.rules.splice(Number(button.dataset.removeRule),1); renderRules(scheme);
+      finishRuleDrag(false);
+      var card = button.closest('[data-rule-index]');
+      var scheme = getSchemeFromEditor(); scheme.rules.splice(Number(card.dataset.ruleIndex), 1); renderRules(scheme);
     });
   }
 AELT.organizer = {
